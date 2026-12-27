@@ -40,6 +40,9 @@ jobs:
         run: |
           rm -f .env .admin_password
           sh setup.sh
+          sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=WRONG_PASSWORD_TEST/' .env
+          docker compose up -d --force-recreate db_recipes web_recipes
+          sleep 15
 
       - name: Run smoke_test.sh
         run: |
