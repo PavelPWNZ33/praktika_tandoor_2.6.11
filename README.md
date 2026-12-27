@@ -1,115 +1,105 @@
-<h1 align="center">
-  <br>
-  <a href="https://tandoor.dev"><img src="https://github.com/vabene1111/recipes/raw/develop/docs/logo_color.svg" height="256px" width="256px"></a>
-  <br>
-  Tandoor Recipes
-  <br>
-</h1>
+# Практическая работа по DevOps. Менеджер рецептов Tandoor Recipes
 
-<h4 align="center">The recipe manager that allows you to manage your ever growing collection of digital recipes.</h4>
+Данный проект представляет собой решение для автоматизированного развертывания, тестирования и CI/CD платформы управления рецептами **[Tandoor Recipes](https://github.com/TandoorRecipes/recipes)** (версия `2.6.11`). В рамках практической работы реализованы контейнеризация приложения с помощью Docker, автоматизация развертывания «с нуля» через POSIX-совместимый shell-скрипт (`setup.sh`) и конвейер непрерывной интеграции в **GitHub Actions** с дымовым тестированием (`smoke_test.sh`).
 
-<p align="center">
-<a href="https://github.com/vabene1111/recipes/actions" target="_blank" rel="noopener noreferrer"><img src="https://github.com/vabene1111/recipes/workflows/Continuous%20Integration/badge.svg?branch=master" ></a>
-<a href="https://github.com/vabene1111/recipes/stargazers" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/github/stars/vabene1111/recipes" ></a>
-<a href="https://github.com/vabene1111/recipes/network/members" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/github/forks/vabene1111/recipes" ></a>
-<a href="https://discord.gg/RhzBrfWgtp" target="_blank" rel="noopener noreferrer"><img src="https://badgen.net/badge/icon/discord?icon=discord&label" ></a>
-<a href="https://hub.docker.com/r/vabene1111/recipes" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/docker/pulls/vabene1111/recipes" ></a>
-<a href="https://github.com/vabene1111/recipes/releases/latest" rel="noopener noreferrer"><img src="https://img.shields.io/github/v/release/vabene1111/recipes" ></a>
-<a href="https://app.tandoor.dev/e/demo-auto-login/" rel="noopener noreferrer"><img src="https://img.shields.io/badge/demo-available-success" ></a>
-</p>
+## 1. Структура проекта
 
-<p align="center">
-<a href="https://tandoor.dev" target="_blank" rel="noopener noreferrer">Website</a> •
-<a href="https://docs.tandoor.dev/install/docker/" target="_blank" rel="noopener noreferrer">Installation</a> •
-<a href="https://docs.tandoor.dev/" target="_blank" rel="noopener noreferrer">Docs</a> •
-<a href="https://app.tandoor.dev/e/demo-auto-login/" target="_blank" rel="noopener noreferrer">Demo</a> •
-<a href="https://community.tandoor.dev" target="_blank" rel="noopener noreferrer">Community</a> •
-<a href="https://discord.gg/RhzBrfWgtp" target="_blank" rel="noopener noreferrer">Discord</a>
-</p>
+```text
+.
+├── .github/
+│   └── workflows/
+│       └── ci.yml               # Конфигурация CI/CD пайплайна (GitHub Actions)
+├── .env.example                 # Шаблон переменных окружения (без реальных секретов)
+├── .gitignore                   # Исключения для Git (.env, .admin_password, reset.sh и др.)
+├── ai-log.md                    # Журнал работы с ИИ-помощником
+├── Dockerfile                   # Многостадийный Dockerfile для Tandoor Recipes
+├── docker-compose.yml           # Compose-файл для запуска приложения и PostgreSQL
+├── setup.sh                     # Скрипт автоматического развертывания «с нуля» (POSIX sh)
+├── smoke_test.sh                # Скрипт дымовых проверок HTTP-эндпоинтов (POSIX sh)
+└── README.md                    # Документация по проекту
+```
 
-![Preview](docs/preview.png)
+## 2. Особенности реализации
 
-## Core Features
+### 2.1 Контейнеризация (Docker и Docker Compose)
+Для приложения подготовлена конфигурация на базе официального стека Tandoor Recipes (`2.6.11`):
 
-- 🥗 **Manage your recipes** - Manage your ever growing recipe collection
-- 📆 **Plan** - multiple meals for each day
-- 🛒 **Shopping lists** - via the meal plan or straight from recipes
-- 🪄 **use AI** to recognize images, sort recipe steps, find nutrition facts and more
-- 📚 **Cookbooks** - collect recipes into books
-- 👪 **Share and collaborate** on recipes with friends and family
+- **Многостадийный `Dockerfile`:**
+  - *Stage 1 (Builder):* образ `python:3.13-alpine3.23`, установка build-зависимостей, удаление dev-зависимостей из `requirements.txt`, создание виртуального окружения (`venv`) и установка пакетов.
+  - *Stage 2 (Runtime):* минимальный образ `python:3.13-alpine3.23`, перенос собранного `venv`, настройка встроенного Nginx, создание непривилегированного пользователя `appuser` (UID `1000`), настройка `HEALTHCHECK`.
+- **`docker-compose.yml`:**
+  - Сервис **`db_recipes`** (`postgres:16-alpine`) — база данных PostgreSQL с `healthcheck` (`pg_isready`), постоянным томом `postgresql_data` и лимитами ресурсов (`mem_limit: 512m`, `cpus: 1.0`).
+  - Сервис **`web_recipes`** (`vabene1111/recipes:2.6.11`) — веб-приложение Django со встроенным Nginx (порт `80` внутри контейнера проброшен на `8080` на хосте), томами `staticfiles` и `mediafiles`, зависимостью от `db_recipes` (`condition: service_healthy`), `healthcheck` и лимитами ресурсов (`mem_limit: 1g`, `cpus: 2.0`).
+  - Все параметры конфигурации передаются через `.env` (в репозитории хранится только `.env.example` с плейсхолдерами).
 
-## Made by and for power users
+### 2.2 Автоматизация развертывания (`setup.sh`)
+Скрипт полностью совместим с базовой оболочкой **`/bin/sh`** (проверено `sh -n setup.sh`) и идемпотентен: при повторном запуске существующий `.env` не перезаписывается, чтобы не нарушать связь с томом PostgreSQL.
 
-- 🔍 Powerful & customizable **search** with fulltext support and [TrigramSimilarity](https://docs.djangoproject.com/en/3.0/ref/contrib/postgres/search/#trigram-similarity)
-- 🏷️ Create and search for **tags**, assign them in batch to all files matching certain filters
-- ↔️ Quickly merge and rename ingredients, tags and units
-- 📥️ **Import recipes** from thousands of websites supporting [ld+json or microdata](https://schema.org/Recipe)
-- ➗ Support for **fractions** or decimals
-- 🐳 Easy setup with **Docker** and included examples for **Kubernetes**, **Unraid** and **Synology**
-- 🎨 Customize your interface with **themes**
-- 📦 **Sync** files with Dropbox and Nextcloud
+### 2.3 CI/CD (GitHub Actions)
+Настроен автоматический пайплайн `.github/workflows/ci.yml`, который запускается при каждом `push` и `pull_request` в ветку `main`:
 
-## All the must haves
+1. Проверка синтаксиса `setup.sh` и `smoke_test.sh` через `sh -n`.
+2. Проверка гигиены секретов (отсутствие `.env` и `.admin_password` в Git, проверка `.env.example` на отсутствие реальных ключей/паролей).
+3. Валидация `docker compose config`.
+4. Чистое развертывание приложения через `sh setup.sh`.
+5. Запуск дымовых тестов `sh smoke_test.sh http://127.0.0.1:8080` (проверка HTTP-эндпоинтов `/setup/`, `/accounts/login/`, `/api/recipe/` с выводом `[OK]`/`[FAIL]` и кодом выхода `1` при сбое).
+6. Сбор логов при ошибке и очистка стека после прогона.
 
-- 📱Optimized for use on **mobile** devices
-- 🌍 localized in many languages thanks to the awesome community
-- 📥️ **Import your collection** from many other [recipe managers](https://docs.tandoor.dev/features/import_export/)
-- ➕ Many more like recipe scaling, image compression, printing views and supermarkets
+## 3. Развертывание проекта
 
-This application is meant for people with a collection of recipes they want to share with family and friends or simply
-store them in a nicely organized way. A basic permission system exists but this application is not meant to be run as
-a public page.
+### 3.1 Требования
+- Docker и Docker Compose (V2).
+- Git.
+- Стандартные POSIX-утилиты (`sh`, `curl`, `openssl`).
 
-## Docs
+### 3.2 Шаги по запуску
+1. Клонировать репозиторий:
+   ```bash
+   git clone https://github.com/PavelPWNZ33/praktika_tandoor_2.6.11.git
+   cd praktika_tandoor_2.6.11
+   ```
 
-Documentation can be found [here](https://docs.tandoor.dev/).
+2. Запустить скрипт автоматического развертывания:
+   ```bash
+   sh setup.sh
+   ```
 
-## ❤️ Support our work ❤️
-Tandoor is developed by volunteers in their free time just because its fun. That said earning
-some money with the project allows us to spend more time on it and thus make improvements we otherwise couldn't.
-Because of that there are several ways you can support us
+Скрипт выполняет:
+1. Проверяет наличие Docker, Docker Compose V2 и доступ к Docker-сокету.
+2. Генерирует `.env` со случайными `SECRET_KEY` и `POSTGRES_PASSWORD` (если файл уже существует — использует его).
+3. Запускает контейнеры командой `docker compose up -d`.
+4. Ожидает готовности PostgreSQL (`healthy`) и ответа приложения по `http://localhost:8080/setup/`.
+5. Создает суперпользователя `admin` (при первом запуске пароль сохраняется в `.admin_password` и выводится в терминал).
+6. Выводит итоговый статус и выполняет быструю проверку доступности через `curl`.
 
-- **GitHub Sponsors** You can sponsor contributors of this project on GitHub: [vabene1111](https://github.com/sponsors/vabene1111)
-- **Patron** You can sponsor contributors of this project on Patron: [vabene111](https://www.patreon.com/cw/vabene1111)
-- **Host at Hetzner** We have been very happy customers of Hetzner for multiple years for all of our projects. If you want to get into self-hosting or are tired of the expensive big providers, their cloud servers are a great place to get started. When you sign up via our [referral link](https://hetzner.cloud/?ref=ISdlrLmr9kGj) you will get 20€ worth of cloud credits and we get a small kickback too.
-- **Let us host for you** We are offering a [hosted version](https://app.tandoor.dev) where all profits support us and the development of tandoor (currently only available in germany).
+### 3.3 Проверка работоспособности
+- Статус контейнеров:
+  ```bash
+  docker compose ps
+  ```
+- Дымовые тесты:
+  ```bash
+  sh smoke_test.sh http://127.0.0.1:8080
+  ```
+- Веб-интерфейс доступен по адресу: `http://localhost:8080`
+- Страница первоначальной настройки: `http://localhost:8080/setup/`
+- Админ-панель Django: `http://localhost:8080/admin/`
 
-## Contributing
-Contributions are welcome but please read [this](https://docs.tandoor.dev/contribute/guidelines/) **BEFORE** contributing anything!
+## 4. Управление и обслуживание
 
-## Your Feedback
+### 4.1 Просмотр логов
+```bash
+docker compose logs -f web_recipes
+docker compose logs -f db_recipes
+```
 
-Share some information on how you use Tandoor to help me improve the application [Google Survey](https://forms.gle/qNfLK2tWTeWHe9Qd7)
+### 4.2 Остановка и удаление сервисов
+Остановка контейнеров с сохранением данных:
+```bash
+docker compose down
+```
 
-## Get in touch
-
-<table>
-  <tr>
-    <td><a href="https://community.tandoor.dev">Community</a></td>
-    <td>Get support, share best practices, discuss feature ideas, and meet other Tandoor users.</td>
-  </tr>
-
-  <tr>
-    <td><a href="https://discord.gg/RhzBrfWgtp">Discord</a></td>
-    <td>We have a public Discord server that anyone can join. This is where all our developers and contributors hang out and where we make announcements</td>
-  </tr>
-</table>
-
-## License
-
-Beginning with version 0.10.0 the code in this repository is licensed under the [GNU AGPL v3](https://www.gnu.org/licenses/agpl-3.0.de.html) license with a
-[common clause](https://commonsclause.com/) selling exception. See [LICENSE.md](https://github.com/vabene1111/recipes/blob/develop/LICENSE.md) for details.
-
-> NOTE: There appears to be a whole range of legal issues with licensing anything other than the standard completely open licenses.
-> I am in the process of getting some professional legal advice to sort out these issues. 
-> Please also see [Issue 238](https://github.com/vabene1111/recipes/issues/238) for some discussion and **reasoning** regarding the topic.
-
-**Reasoning**
-**This software and *all* its features are and will always be free for everyone to use and enjoy.**
-
-The reason for the selling exception is that a significant amount of time was spend over multiple years to develop this software.
-A paid hosted version which will be identical in features and code base to the software offered in this repository will
-likely be released in the future (including all features needed to sell a hosted version as they might also be useful for personal use).
-This will not only benefit me personally but also everyone who self-hosts this software as any profits made through selling the hosted option
-allow me to spend more time developing and improving the software for everyone. Selling exceptions are [approved by Richard Stallman](http://www.gnu.org/philosophy/selling-exceptions.en.html) and the
-common clause license is very permissive (see the [FAQ](https://commonsclause.com/)).
+Полная очистка контейнеров и томов с данными:
+```bash
+docker compose down -v --remove-orphans
+```
