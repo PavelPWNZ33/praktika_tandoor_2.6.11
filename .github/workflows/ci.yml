@@ -1,77 +1,58 @@
-name: Continuous Integration
+name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
 
 jobs:
-    build:
-        if: github.repository_owner == 'TandoorRecipes'
-        runs-on: ubuntu-latest
-        strategy:
-            max-parallel: 4
-            matrix:
-                python-version: ["3.12"]
-                node-version: ["22"]
-        steps:
-            - uses: actions/checkout@v6
-            - uses: awalsh128/cache-apt-pkgs-action@v1.6.0
-              with:
-                  packages: libsasl2-dev python3-dev libxml2-dev libxmlsec1-dev libxslt-dev libxmlsec1-openssl libxslt-dev libldap2-dev libssl-dev gcc musl-dev postgresql-dev zlib-dev jpeg-dev libwebp-dev openssl-dev libffi-dev cargo openldap-dev python3-dev xmlsec-dev xmlsec build-base g++ curl
-                  version: 1.0
+  deploy-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
 
-            # Setup python & dependencies
-            - name: Set up Python ${{ matrix.python-version }}
-              uses: actions/setup-python@v6
-              with:
-                  python-version: ${{ matrix.python-version }}
-                  cache: "pip"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-            - name: Install Python Dependencies
-              run: |
-                  python -m pip install --upgrade pip
-                  pip install -r requirements.txt
+      - name: Verify POSIX sh syntax
+        run: |
+          sh -n setup.sh
+          sh -n smoke_test.sh
 
-            - name: Cache StaticFiles
-              uses: actions/cache@v5
-              id: django_cache
-              with:
-                  path: |
-                      ./cookbook/static
-                      ./staticfiles
-                  key: |
-                      ${{ runner.os }}-${{ matrix.python-version }}-${{ matrix.node-version }}-collectstatic-${{ hashFiles('**/*.css', '**/*.js', 'vue3/src/*') }}
+      - name: Check secret hygiene
+        run: |
+          if git ls-files --error-unmatch .env .admin_password 2>/dev/null; then
+            echo "Secrets are tracked in git"
+            exit 1
+          fi
+          if grep -rnE '^(SECRET_KEY|POSTGRES_PASSWORD)=.+' .env.example | grep -qvE 'CHANGE_ME|example|placeholder'; then
+            echo "Real-looking secret found in .env.example"
+            exit 1
+          fi
 
-            # Build Vue frontend & Dependencies
-            - name: Set up Node ${{ matrix.node-version }}
-              if: steps.django_cache.outputs.cache-hit != 'true'
-              uses: actions/setup-node@v6
-              with:
-                  node-version: ${{ matrix.node-version }}
-                  cache: "yarn"
-                  cache-dependency-path: ./vue3/yarn.lock
+      - name: Validate docker-compose config
+        run: |
+          cp .env.example .env
+          docker compose config -q
 
-            - name: Install Vue dependencies
-              if: steps.django_cache.outputs.cache-hit != 'true'
-              working-directory: ./vue3
-              run: yarn install
+      - name: Run setup.sh
+        run: |
+          rm -f .env .admin_password
+          sh setup.sh
 
-            - name: Build Vue dependencies
-              if: steps.django_cache.outputs.cache-hit != 'true'
-              working-directory: ./vue3
-              run: yarn build
+      - name: Run smoke_test.sh
+        run: |
+          sh smoke_test.sh http://127.0.0.1:8080
 
-            - name: Compile Django StaticFiles
-              if: steps.django_cache.outputs.cache-hit != 'true'
-              run: |
-                  python3 manage.py collectstatic --noinput
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          docker compose ps || true
+          docker compose logs --tail=100 || true
 
-            - uses: actions/cache/save@v5
-              if: steps.django_cache.outputs.cache-hit != 'true'
-              with:
-                  path: |
-                      ./cookbook/static
-                      ./staticfiles
-                  key: |
-                      ${{ runner.os }}-${{ matrix.python-version }}-${{ matrix.node-version }}-collectstatic-${{ hashFiles('**/*.css', '**/*.js', 'vue/src/*') }}
-
-            - name: Django Testing project
-              run: pytest --junitxml=junit/test-results-${{ matrix.python-version }}.xml
+      - name: Cleanup stack
+        if: always()
+        run: |
+          docker compose down -v --remove-orphans || true
+          rm -f .env .admin_password
