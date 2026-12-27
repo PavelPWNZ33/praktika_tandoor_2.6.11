@@ -29,7 +29,7 @@ check_endpoint() {
     fi
 }
 
-check_endpoint "GET" "/setup/" "200 302"
+check_endpoint "GET" "/broken-endpoint/" "200 302"
 check_endpoint "GET" "/accounts/login/" "200 302"
 check_endpoint "GET" "/api/recipe/" "200 401 403"
 
